@@ -30,6 +30,16 @@ if [[ $code -gt 1 ]] || grep -q Traceback "$tmp/doctor"; then
   exit 1
 fi
 
+set +o errexit
+"${rm[@]}" plan >"$tmp/live" 2>&1
+code=$?
+set -o errexit
+cat "$tmp/live"
+if [[ $code -gt 1 ]] || grep -q Traceback "$tmp/live"; then
+  echo "plan on this host crashed (exit $code)" >&2
+  exit 1
+fi
+
 if [[ "${SMOKE_UI:-0}" == 1 ]]; then
   "${rm[@]}" ui --no-open --port 0 --topo-file "$fixtures/azure-ndv5-topo.xml" >"$tmp/ui" 2>&1 &
   pid=$!

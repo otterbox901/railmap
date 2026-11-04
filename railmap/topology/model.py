@@ -67,15 +67,23 @@ class Topology:
     smt_siblings: dict[int, list[int]] = field(default_factory=dict)
     topo_file: str | None = None
     flattened: bool = False
+    pci_hidden: bool = False
     notes: list[str] = field(default_factory=list)
 
     def path(self, gpu: Gpu, nic: Nic) -> PathClass:
         return classify(gpu.pci_path, nic.pci_path, gpu.numa, nic.numa, self.levels_per_switch)
 
     def warnings(self) -> list[str]:
-        if self.flattened and not self.topo_file:
-            msg = (
+        if self.topo_file:
+            return []
+        if self.flattened:
+            return [
                 "virtualized PCI tree (Hyper-V vPCI) and no topology file: path classes are not real; pass --topo-file"
+            ]
+        if self.pci_hidden and self.nics:
+            msg = (
+                "GPUs came from NVML because /sys/bus/pci doesn't list them, and there is no topology file: "
+                "path classes are not real; pass --topo-file"
             )
             return [msg]
         return []
@@ -102,6 +110,7 @@ class Topology:
             smt_siblings={int(k): v for k, v in d.get("smt_siblings", {}).items()},
             topo_file=d.get("topo_file"),
             flattened=d.get("flattened", False),
+            pci_hidden=d.get("pci_hidden", False),
             notes=list(d.get("notes", [])),
         )
 

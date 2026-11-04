@@ -19,7 +19,7 @@ def by_name(checks: list[doctor.Check]) -> dict[str, doctor.Check]:
 
 def test_empty_host_reports_without_raising(tmp_path: Path):
     checks = by_name(doctor.run(root=tmp_path, env={}, which=none, memlock=resource.RLIM_INFINITY))
-    assert checks["GPUs"].status == "fail"
+    assert checks["GPUs"].status == "fail" and "NVML" in checks["GPUs"].detail
     assert checks["RDMA NICs"].status == "warn"
     assert checks["numactl"].status == "ok"
     assert checks["perftest"].status == "warn"
@@ -47,6 +47,31 @@ def test_cgroup_without_cpus_near_gpus(tmp_path: Path):
     assert checks["CPUs"].status == "warn" and "12 of" in checks["CPUs"].detail
     assert checks["NUMA memory"].status == "warn"
     assert checks["launcher"].detail == "LOCAL_RANK=3"
+
+
+def test_gvisor_sandbox_with_nvml_gpu(tmp_path: Path):
+    fakesys.build_gvisor(tmp_path)
+    checks = by_name(doctor.run(root=tmp_path, env={}, which=none, memlock=40 << 30, nvml_info=fakesys.B300_NVML))
+    assert checks["container"].detail == "gVisor sandbox"
+    assert checks["GPUs"].status == "ok" and "NVIDIA B300 SXM6 AC" in checks["GPUs"].detail
+    assert "from NVML" in checks["GPUs"].detail
+    assert checks["topology"].status == "ok" and "GPUs from NVML" in checks["topology"].detail
+    assert checks["CPUs"].status == "ok"
+
+
+def test_gvisor_with_nics_needs_a_topology_file(tmp_path: Path):
+    fakesys.build_gvisor(tmp_path)
+    fakesys.add_ib(tmp_path, "rxe0", None, link_layer="Ethernet", parent="eth0")
+    checks = by_name(doctor.run(root=tmp_path, env={}, which=none, nvml_info=fakesys.B300_NVML))
+    assert checks["topology"].status == "fail" and "--topo-file" in checks["topology"].fix
+
+
+def test_gvisor_detected_from_its_build_string(tmp_path: Path):
+    fakesys.build_gvisor(tmp_path, release="4.4.0")
+    check = doctor.check_container(tmp_path, {"KUBERNETES_SERVICE_HOST": "10.0.0.1"})
+    assert check.detail == "Kubernetes pod, gVisor sandbox"
+    (tmp_path / "proc/version").write_text("Linux version 6.8.0-45-generic (buildd@lcy02) #45-Ubuntu SMP\n")
+    assert doctor.check_container(tmp_path, {}).detail == "no container detected"
 
 
 def test_tools_present():

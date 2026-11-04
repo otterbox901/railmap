@@ -17,12 +17,13 @@ from pathlib import Path
 
 from railmap.emit.execwrap import LOCAL_RANK_VARS
 from railmap.probe import perftest
-from railmap.topology import cpuset, sysfs
+from railmap.topology import cpuset, nvml, sysfs
 from railmap.topology.discover import discover, placement_nics
 from railmap.topology.model import Topology, parse_cpulist
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 MEMLOCK_MIN = 64 << 30
+GVISOR_BUILD = "#1 SMP Sun Jan 10 15:06:54 PST 2016"
 
 
 @dataclass
@@ -56,7 +57,11 @@ def check_container(root: Path, env: Mapping[str, str]) -> Check:
     elif env.get("ENROOT_ROOTFS") or env.get("PYXIS_RUNTIME_PATH"):
         kind = "Enroot container"
     else:
-        kind = "no container detected"
+        kind = ""
+    version = _read(root / "proc/version")
+    if "gvisor" in version.lower() or GVISOR_BUILD in version:
+        kind = f"{kind}, gVisor sandbox" if kind else "gVisor sandbox"
+    kind = kind or "no container detected"
     if env.get("SLURM_JOB_ID"):
         kind += f", Slurm job {env['SLURM_JOB_ID']}"
     return Check("container", OK, kind)
@@ -67,8 +72,16 @@ def check_gpus(topo: Topology, nvml_names: int) -> Check:
         return Check(
             "GPUs",
             FAIL,
-            "no NVIDIA GPUs in /sys/bus/pci",
-            "load the NVIDIA driver; railmap plans need at least one GPU",
+            "no NVIDIA GPUs in /sys/bus/pci or NVML",
+            "load the NVIDIA driver; in a container, pass the GPUs in (Docker: --gpus all; Kubernetes: request "
+            "nvidia.com/gpu)",
+        )
+    if topo.pci_hidden:
+        return Check(
+            "GPUs",
+            OK,
+            f"{len(topo.gpus)} usable ({topo.gpus[0].name or 'unknown model'}), from NVML: /sys/bus/pci doesn't "
+            "list them, so their PCI paths are unknown",
         )
     if nvml_names == 0:
         return Check(
@@ -132,14 +145,27 @@ def _rw(root: Path, name: str) -> bool:
 
 
 def check_topology(topo: Topology) -> Check:
-    if topo.warnings():
+    if topo.warnings() and topo.flattened:
         return Check(
             "topology",
             FAIL,
             "virtualized PCI tree and no matching topology file: GPU-NIC path classes would be wrong",
             "pass --topo-file (or set NCCL_TOPO_FILE); in a container, mount the host's /opt/microsoft read-only",
         )
-    detail = topo.source + (" (virtualized PCI tree)" if topo.flattened else "")
+    if topo.warnings():
+        return Check(
+            "topology",
+            FAIL,
+            "GPU PCI paths unknown (/sys/bus/pci lists no GPUs) and no matching topology file: GPU-NIC path "
+            "classes would be wrong",
+            "pass --topo-file (or set NCCL_TOPO_FILE) with this machine type's NCCL topology",
+        )
+    if topo.flattened:
+        detail = f"{topo.source} (virtualized PCI tree)"
+    elif topo.pci_hidden:
+        detail = f"{topo.source} (no PCI tree visible; GPUs from NVML)"
+    else:
+        detail = topo.source
     return Check("topology", OK, detail)
 
 
@@ -245,10 +271,11 @@ def run(
     env: Mapping[str, str] = os.environ,
     which: Callable[[str], str | None] = shutil.which,
     memlock: int | None = None,
+    nvml_info: Mapping[str, nvml.NvmlGpu] | None = None,
 ) -> list[Check]:
     checks = [check_python(), check_container(root, env)]
     try:
-        topo = discover(topo_file=topo_file, root=root, env=env)
+        topo = discover(topo_file=topo_file, root=root, env=env, nvml_info=nvml_info)
     except Exception as e:  # noqa: BLE001
         checks.append(Check("topology", FAIL, f"discovery failed: {e}"))
         return checks + [check_memlock(memlock), *check_tools(which, 1), check_launcher(env)]

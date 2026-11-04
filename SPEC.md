@@ -66,7 +66,7 @@ is done, an Azure campaign replaces the docs' "findings pending" with measured n
 
 13. `railmap doctor` checks the environment and reports each check as ok, warn or fail, with a one-line fix. It covers:
     - railmap and Python versions;
-    - GPUs from sysfs and whether NVML loads;
+    - GPUs from sysfs and whether NVML loads; in a sandbox that hides `/sys/bus/pci` (gVisor), GPUs from NVML;
     - RDMA devices and active ports, and whether `/dev/infiniband/uverbs*` is accessible;
     - the topology source, which fails when the tree is flattened and no topology file is available;
     - whether railmap runs in a container, and which one;
@@ -75,7 +75,8 @@ is done, an Azure campaign replaces the docs' "findings pending" with measured n
     - whether `numactl`, `rdma`, `ib_write_bw` (and its CUDA support) and `nvidia-smi` are present;
     - which launcher local-rank variable is set, if any.
 14. `doctor --json` prints machine-readable results. The exit code is 1 if any check fails and 0 otherwise. Doctor
-    never throws a traceback on a host with no GPUs, no NICs or no tools.
+    never throws a traceback on a host with no GPUs, no NICs or no tools. No other command does either for an
+    expected error (no GPUs, a bad local rank, a missing or malformed file): it prints one line and exits 1.
 
 ### Container image
 

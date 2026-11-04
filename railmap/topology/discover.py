@@ -1,5 +1,7 @@
 """Choose a topology source: snapshot > explicit/env topology file > vendor file on a flattened VM > live sysfs.
 
+GPUs come from sysfs; when a sandbox (gVisor) hides them there, from NVML, without PCI paths.
+
 On this host's topology (not a snapshot or a foreign file), GPUs, NICs and CPUs are then limited to the ones this
 process was given: a container or job step sees the whole host in sysfs but may use only part of it.
 """
@@ -12,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from railmap.topology import cpuset, nccl_xml, nvml, sysfs
-from railmap.topology.model import Nic, Topology
+from railmap.topology.model import Gpu, Nic, Topology
 
 VENDOR_TOPO_GLOB = "opt/microsoft/*topo*.xml"
 BUNDLED_TOPO_DIR = Path(__file__).resolve().parent / "vendor"
@@ -73,6 +75,7 @@ def merge(xml: Topology, live: Topology) -> Topology:
     xml.nics = nics
     xml.smt_siblings = live.smt_siblings
     xml.flattened = live.flattened
+    xml.pci_hidden = live.pci_hidden
     xml.source = f"{xml.source}+sysfs"
     return xml
 
@@ -120,10 +123,14 @@ def discover(
     env: Mapping[str, str] = os.environ,
     all_cpus: bool = False,
     bundled_dir: Path | None = BUNDLED_TOPO_DIR,
+    nvml_info: Mapping[str, nvml.NvmlGpu] | None = None,
 ) -> Topology:
+    """`nvml_info`: NVML's GPUs by PCI address; default: ask NVML when `root` is this host, else none."""
     if snapshot:
         return Topology.load(snapshot)
-    topo = _discover_host(topo_file, root, env, bundled_dir)
+    if nvml_info is None:
+        nvml_info = nvml.gpu_info() if root == Path("/") else {}
+    topo = _discover_host(topo_file, root, env, bundled_dir, nvml_info)
     if not describes_host(topo):
         return topo
     keep_usable(topo, {g.bdf for g in topo.gpus if g.uuid}, sysfs.uverbs_devices(root))
@@ -134,23 +141,43 @@ def discover(
     return topo
 
 
-def _discover_host(topo_file: Path | None, root: Path, env: Mapping[str, str], bundled_dir: Path | None) -> Topology:
+def gpus_from_nvml(live: Topology, info: Mapping[str, nvml.NvmlGpu]) -> None:
+    """Fill in GPUs from NVML when sysfs shows none, as in a gVisor sandbox. They have no PCI path."""
+    single = len(live.numa_nodes) == 1
+    live.gpus = [
+        Gpu(index=i, bdf=bdf, numa=0 if single else g.numa, pci_path=[], name=g.name, uuid=g.uuid)
+        for i, (bdf, g) in enumerate(sorted(info.items()))
+    ]
+    live.pci_hidden = True
+    live.notes.append(
+        f"/sys/bus/pci lists no GPUs (a sandbox such as gVisor?); using NVML's {len(live.gpus)}, without PCI paths"
+    )
+
+
+def _discover_host(
+    topo_file: Path | None,
+    root: Path,
+    env: Mapping[str, str],
+    bundled_dir: Path | None,
+    info: Mapping[str, nvml.NvmlGpu],
+) -> Topology:
     live = sysfs.scan(root)
-    if root == Path("/"):
-        info = nvml.gpu_info()
-        for g in live.gpus:
-            g.name, g.uuid = info.get(g.bdf, ("", ""))
+    for g in live.gpus:
+        if g.bdf in info:
+            g.name, g.uuid = info[g.bdf].name, info[g.bdf].uuid
+    if not live.gpus and info:
+        gpus_from_nvml(live, info)
 
     xml_path = topo_file or (Path(env["NCCL_TOPO_FILE"]) if env.get("NCCL_TOPO_FILE") else None)
-    if xml_path is None and live.flattened:
+    if xml_path is None and (live.flattened or live.pci_hidden):
         xml_path = _match_vendor_file(live, root, bundled_dir)
+        why = "virtualized PCI tree detected" if live.flattened else "no PCI tree visible"
         if xml_path and bundled_dir and xml_path.parent == bundled_dir:
             live.notes.append(
-                f"virtualized PCI tree detected and no vendor topology file on this host; using railmap's copy of "
-                f"{xml_path.name}"
+                f"{why} and no vendor topology file on this host; using railmap's copy of {xml_path.name}"
             )
         elif xml_path:
-            live.notes.append(f"virtualized PCI tree detected; using vendor topology file {xml_path}")
+            live.notes.append(f"{why}; using vendor topology file {xml_path}")
     if xml_path:
         topo = merge(nccl_xml.parse(xml_path), live)
         topo.notes = live.notes + topo.notes

@@ -124,7 +124,7 @@ def assign(topo: Topology, ranks: int | None = None, variant: str = "best") -> P
     if variant not in ("best", "worst"):
         raise ValueError(f"unknown variant {variant!r}")
     if not topo.gpus:
-        raise ValueError("no GPUs in topology")
+        raise ValueError("no GPUs in the topology (on a live host, `railmap doctor` shows why)")
     ranks = ranks or len(topo.gpus)
     if ranks > len(topo.gpus):
         raise ValueError(f"{ranks} ranks requested but only {len(topo.gpus)} GPUs")

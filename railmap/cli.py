@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import shlex
 import shutil
+import sys
+import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich.console import Console
+from typer.core import TyperGroup
 
 from railmap import doctor as doctormod
 from railmap.emit import env as envmod
@@ -27,7 +30,27 @@ from railmap.topology.discover import discover, placement_nics
 from railmap.topology.model import Topology
 from railmap.ui import server as uiserver
 
-app = typer.Typer(no_args_is_help=True, add_completion=False)
+
+class _Group(TyperGroup):
+    """Print railmap's errors (bad input, no GPUs, missing files, failed probes) as one line, not a traceback."""
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except (typer.Exit, typer.Abort):
+            raise
+        except (ValueError, KeyError, RuntimeError, OSError, ET.ParseError) as e:
+            if isinstance(e, KeyError) and e.args:
+                msg = str(e.args[0])
+            elif isinstance(e, ET.ParseError):
+                msg = f"cannot parse topology XML: {e}"
+            else:
+                msg = str(e)
+            print(f"railmap: error: {msg}", file=sys.stderr)
+            raise typer.Exit(1) from e
+
+
+app = typer.Typer(cls=_Group, no_args_is_help=True, add_completion=False)
 console = Console()
 
 TopoFile = Annotated[

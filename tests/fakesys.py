@@ -5,6 +5,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from railmap.topology.nvml import NvmlGpu
+
 NVIDIA = "0x10de"
 MELLANOX = "0x15b3"
 GPU_CLASS = "0x030200"
@@ -151,6 +153,16 @@ def build_azure_vm(root: Path, with_topo_file: bool = True) -> None:
     if with_topo_file:
         (root / "opt/microsoft").mkdir(parents=True)
         shutil.copy(FIXTURES / "azure-ndv5-topo.xml", root / "opt/microsoft/ndv5-topo.xml")
+
+
+B300_NVML = {"0000:86:00.0": NvmlGpu("NVIDIA B300 SXM6 AC", "GPU-4b88979a-8465-bd30-1166-588f3f7e9d0b")}
+
+
+def build_gvisor(root: Path, release: str = "4.19.0-gvisor") -> None:
+    """A gVisor sandbox (Modal's release string by default): CPUs and one NUMA node in /sys, but no PCI devices."""
+    add_numa(root, 0, "0-16")
+    (root / "proc").mkdir(parents=True, exist_ok=True)
+    (root / "proc/version").write_text(f"Linux version {release} #1 SMP Sun Jan 10 15:06:54 PST 2016\n")
 
 
 def add_cgroup_v2(root: Path, cpus: str, rel: str = "/", at: str | None = None) -> None:

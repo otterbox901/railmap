@@ -22,7 +22,8 @@ railmap/
 - **What this process was given.** sysfs shows the whole host inside a container or job step, so discovery then keeps
   the GPUs NVML can open, the NICs with a verbs device node and the cgroup's CPUs. It reads the cgroup cpuset rather
   than per-process affinity: a launcher that pins ranks gives each a different affinity, but the same cgroup, so every
-  rank still computes the same plan.
+  rank still computes the same plan. When sysfs lists no GPUs at all (gVisor hides the PCI tree), they come from NVML
+  without PCI paths, and the bundled topology files are matched against NVML's bus IDs.
 - **QP estimates.**
   - NCCL all-to-all: `peers x channels/peer x QPs/connection x 2` (one connection per direction).
   - NVSHMEM RC: `peers x RC/peer`.

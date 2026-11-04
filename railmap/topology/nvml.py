@@ -1,14 +1,35 @@
-"""GPU names and UUIDs from NVML, keyed by PCI address. Optional: returns nothing if NVML is unavailable.
+"""GPU names, UUIDs and NUMA nodes from NVML, keyed by PCI address. Optional: returns nothing if NVML is unavailable.
 
-Inside a container or a GPU-constrained job, NVML lists only the GPUs this process was given, unlike sysfs.
+Inside a container or a GPU-constrained job, NVML lists only the GPUs this process was given, unlike sysfs. In a
+sandbox that hides the PCI tree (gVisor), it is the only place the GPUs show up at all.
 """
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from railmap.topology.sysfs import normalize_bdf
 
 
-def gpu_info() -> dict[str, tuple[str, str]]:
+class NvmlGpu(NamedTuple):
+    name: str
+    uuid: str
+    numa: int = -1
+
+
+def _str(value: str | bytes) -> str:
+    return value.decode() if isinstance(value, bytes) else value
+
+
+def _numa(pynvml, handle) -> int:
+    try:
+        mask = pynvml.nvmlDeviceGetMemoryAffinity(handle, 1, pynvml.NVML_AFFINITY_SCOPE_NODE)[0]
+    except (pynvml.NVMLError, AttributeError):
+        return -1
+    return mask.bit_length() - 1 if mask and mask & (mask - 1) == 0 else -1
+
+
+def gpu_info() -> dict[str, NvmlGpu]:
     try:
         import pynvml
     except ImportError:
@@ -17,7 +38,7 @@ def gpu_info() -> dict[str, tuple[str, str]]:
         pynvml.nvmlInit()
     except pynvml.NVMLError:
         return {}
-    out: dict[str, tuple[str, str]] = {}
+    out: dict[str, NvmlGpu] = {}
     try:
         for i in range(pynvml.nvmlDeviceGetCount()):
             try:
@@ -27,11 +48,7 @@ def gpu_info() -> dict[str, tuple[str, str]]:
                 uuid = pynvml.nvmlDeviceGetUUID(h)
             except pynvml.NVMLError:
                 continue
-            bus_id = bus_id.decode() if isinstance(bus_id, bytes) else bus_id
-            out[normalize_bdf(bus_id)] = (
-                name.decode() if isinstance(name, bytes) else name,
-                uuid.decode() if isinstance(uuid, bytes) else uuid,
-            )
+            out[normalize_bdf(_str(bus_id))] = NvmlGpu(_str(name), _str(uuid), _numa(pynvml, h))
     except pynvml.NVMLError:
         return out
     finally:

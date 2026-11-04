@@ -52,6 +52,8 @@ To use `railmap exec` inside your training image, install it there: see
 `/sys` shows the whole host even when a container or job was given part of it. railmap plans on the part you have:
 
 - **GPUs:** the ones NVML can open (your allocation), numbered as CUDA numbers them under `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
+  In a gVisor sandbox (Modal, GKE Sandbox), `/sys/bus/pci` lists no devices, so the GPUs come from NVML alone, without
+  PCI paths. CPU and NUMA binding still work. With RDMA NICs, pass `--topo-file` so GPU-NIC paths are real.
 - **NICs:** the ones with a `/dev/infiniband/uverbs*` node, when only some have one.
 - **CPUs:** the cgroup's cpuset, so every rank on a node computes the same plan and gets a disjoint share of the CPUs it
   may run on. `--all-cpus` plans on the whole host instead. Snapshots and topology files for other hosts are never
@@ -93,6 +95,7 @@ the kubelet's static CPU manager with the Topology Manager and request whole CPU
 | verbs devices: fail | the container has no `/dev/infiniband` | Docker `--device /dev/infiniband`; Kubernetes: request the RDMA resource |
 | locked memory: warn | `ulimit -l` is small | Docker `--ulimit memlock=-1`; Slurm `PropagateResourceLimitsExcept=MEMLOCK` |
 | topology: fail | virtualized PCI tree and no topology file | `--topo-file` / `NCCL_TOPO_FILE`, or mount the host's `/opt/microsoft` |
+| topology: fail, GPU PCI paths unknown | a sandbox (gVisor) hides `/sys/bus/pci` and there are RDMA NICs | `--topo-file` / `NCCL_TOPO_FILE` for this machine type |
 | GPUs: warn, NVML unavailable | no driver libraries in the container | Docker `--gpus all`; Kubernetes: request `nvidia.com/gpu` |
 | GPUs: warn, under Podman with the GPU passed in | SELinux blocks `/dev/nvidia*` | `--security-opt=label=disable`, or `setsebool -P container_use_devices on` |
 | CPUs: warn | the cgroup has no CPUs on a GPU's NUMA node | Kubernetes static CPU manager + Topology Manager; Slurm `--exclusive` |
